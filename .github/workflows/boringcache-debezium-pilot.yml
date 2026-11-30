@@ -1,0 +1,82 @@
+name: BoringCache Debezium pilot
+
+on:
+  push:
+    branches: [cache-pilot]
+    paths:
+      - .boringcache.toml
+      - .github/workflows/boringcache-debezium-pilot.yml
+      - ci/boringcache-pilot/**
+      - ci/.env
+      - docker/Dockerfile
+      - java/**
+      - proto/**
+
+permissions:
+  contents: read
+
+jobs:
+  produce:
+    name: Build Debezium in the CI image
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    outputs:
+      artifact-id: ${{ steps.publish.outputs.artifact-id }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Check out Debezium
+        run: git submodule update --init --depth 1 java/debezium
+      - name: Build and package the Maven artifacts
+        run: bash ci/boringcache-pilot/debezium.sh produce
+      - name: Publish Debezium artifact
+        id: publish
+        uses: boringcache/one@6b680206950cc926444c045302370653fae538f1 # v1.50.0
+        with:
+          mode: artifact
+          artifact-command: push
+          artifact-path: ${{ runner.temp }}/debezium-maven.tar.gz
+          artifact-name: risingwave-debezium-maven
+          artifact-retention-days: 7
+          trust-policy: publish
+        env:
+          BORINGCACHE_RESTORE_TOKEN: ${{ secrets.BORINGCACHE_RESTORE_TOKEN }}
+          BORINGCACHE_SAVE_TOKEN: ${{ secrets.BORINGCACHE_SAVE_TOKEN }}
+
+  control:
+    name: Build the Docker Java stage cold
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Check out Debezium
+        run: git submodule update --init --depth 1 java/debezium
+      - name: Build and check the connector package
+        run: bash ci/boringcache-pilot/debezium.sh docker control
+
+  restore:
+    name: Build the Docker Java stage with CI artifacts
+    needs: produce
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Check out Debezium
+        run: git submodule update --init --depth 1 java/debezium
+      - name: Restore Debezium artifact
+        uses: boringcache/one@6b680206950cc926444c045302370653fae538f1 # v1.50.0
+        with:
+          mode: artifact
+          artifact-command: pull
+          artifact-id: ${{ needs.produce.outputs.artifact-id }}
+          artifact-path: ${{ runner.temp }}/debezium-maven.tar.gz
+          trust-policy: restore
+        env:
+          BORINGCACHE_RESTORE_TOKEN: ${{ secrets.BORINGCACHE_RESTORE_TOKEN }}
+      - name: Build and check the connector package
+        run: bash ci/boringcache-pilot/debezium.sh docker restore
